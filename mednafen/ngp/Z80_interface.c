@@ -27,6 +27,10 @@
 static uint8_t CommByte;
 static bool Z80Enabled;
 
+/* The Z80's interrupt line, raised by the main CPU and lowered when the
+ * Z80 writes a port (z80-fuse/z80_ops.c). */
+extern int iline;
+
 int z80_state_action(void *data, int load, int data_only, const char *section_name)
 {
    uint8_t r_register;
@@ -53,6 +57,10 @@ int z80_state_action(void *data, int load, int data_only, const char *section_na
 
       { &(z80.interrupts_enabled_at), sizeof(z80.interrupts_enabled_at), 0x80000000, "interrupts_enabled_at" },
       { &(z80.halted), sizeof(z80.halted), 0x80000000, "halted" },
+
+      /* Whether an interrupt is waiting for the Z80: without it, a state
+       * saved while one waits loads as if none did, or the other way. */
+      { &(iline), sizeof(iline), 0x80000000, "iline" },
 
       { &((z80_tstates)), sizeof((z80_tstates)), 0x80000000, "z80_tstates" },
       { &((last_z80_tstates)), sizeof((last_z80_tstates)), 0x80000000, "last_z80_tstates" },
