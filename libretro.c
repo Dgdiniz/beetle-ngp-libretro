@@ -79,6 +79,9 @@ static char retro_save_directory[1024];
 #include "mednafen/ngp/bios.h"
 #include "mednafen/ngp/flash.h"
 #include "mednafen/ngp/system.h"
+#include "mednafen/ngp/rtc.h"
+
+#include <time.h>
 
 extern uint8 CPUExRAM[16384];
 
@@ -203,6 +206,51 @@ static int file_close(struct MDFNFILE *file)
    return 1;
 }
 
+/* Seconds east of UTC of this computer's local time at a moment. */
+static int32_t host_utc_offset(time_t now)
+{
+   struct tm local, utc;
+   struct tm *broken;
+   int32_t days;
+
+   if (!(broken = localtime(&now)))
+      return 0;
+   local = *broken;
+   if (!(broken = gmtime(&now)))
+      return 0;
+   utc = *broken;
+
+   days = local.tm_yday - utc.tm_yday;
+   if (local.tm_year != utc.tm_year)
+      days = local.tm_year > utc.tm_year ? 1 : -1;
+
+   return ((days * 24 + (local.tm_hour - utc.tm_hour)) * 60
+         + (local.tm_min - utc.tm_min)) * 60 + (local.tm_sec - utc.tm_sec);
+}
+
+/* The local time the clock starts from, in seconds since 1970 read as
+ * UTC: the frontend's calendar time when it offers one, so that every
+ * instance a frontend starts on the same clock starts the same machine
+ * (netplay, input replays); the host clock otherwise. */
+static int64_t rtc_start_time(void)
+{
+   struct retro_calendar_time_interface calendar;
+   struct retro_calendar_time start;
+   time_t now;
+
+   memset(&calendar, 0, sizeof(calendar));
+   calendar.interface_version = RETRO_CALENDAR_TIME_INTERFACE_VERSION;
+
+   if (environ_cb(RETRO_ENVIRONMENT_GET_CALENDAR_TIME_INTERFACE, &calendar)
+         && calendar.interface_version >= 1
+         && calendar.get_start_time
+         && calendar.get_start_time(&start))
+      return start.sec + start.utc_offset;
+
+   now = time(NULL);
+   return (int64_t)now + host_utc_offset(now);
+}
+
 static int Load(const char *path,
       const uint8_t *data, size_t size)
 {
@@ -286,6 +334,8 @@ static int Load(const char *path,
 
    z80_runtime = 0;
 
+   rtc_set_start(rtc_start_time());
+
    neopop_reset();
 
    return 1;
@@ -323,6 +373,7 @@ void StateAction(StateMem *sm, int load, int data_only)
    int_timer_StateAction(sm, load, data_only);
    BIOSHLE_StateAction(sm, load, data_only);
    FLASH_StateAction(sm, load, data_only);
+   rtc_StateAction(sm, load, data_only);
 
    if(load)
    {

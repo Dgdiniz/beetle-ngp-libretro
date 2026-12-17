@@ -13,9 +13,47 @@
 //---------------------------------------------------------------------------
 
 #include "../mednafen-types.h"
+#include "../state.h"
+#include "../state_helpers.h"
+#include "rtc.h"
 #include <time.h>
 
+/* The CPU's ticks in a second: the clock the timers count. */
+#define RTC_TICKS_PER_SECOND 6144000
+
 static uint8 rtc_latch[7];
+
+/* The clock starts at the local time it is given when the game loads and
+ * then moves on by the CPU's ticks, never by the host clock: a frame run
+ * again reads what it read the first time, two instances started on the
+ * same time read the same, and a state carries the time with it. */
+static int64_t rtc_start_seconds;
+static uint64_t rtc_ticks;
+
+void rtc_set_start(int64_t local_seconds)
+{
+   rtc_start_seconds = local_seconds;
+   rtc_ticks         = 0;
+}
+
+void rtc_advance(uint32_t ticks)
+{
+   rtc_ticks += ticks;
+}
+
+int rtc_StateAction(void *data, int load, int data_only)
+{
+   SFORMAT StateRegs[] =
+   {
+      SFVARN(rtc_start_seconds, "Start"),
+      SFVARN(rtc_ticks, "Ticks"),
+      SFARRAYN(rtc_latch, 7, "Latch"),
+      { 0, 0, 0, 0 }
+   };
+
+   /* A state without this section leaves the clock running as it is. */
+   return MDFNSS_StateAction(data, load, data_only, StateRegs, "RTC", false);
+}
 
 static void update_rtc_latch(void)
 {
@@ -24,9 +62,8 @@ static void update_rtc_latch(void)
    struct tm *localTime;
    time_t long_time;
 
-   //Get the system time
-   time(&long_time);
-   localTime = localtime(&long_time);
+   long_time = (time_t)(rtc_start_seconds + (int64_t)(rtc_ticks / RTC_TICKS_PER_SECOND));
+   localTime = gmtime(&long_time);
    if (localTime)
    {
       low = localTime->tm_year - 100; high = low;             /* Years */

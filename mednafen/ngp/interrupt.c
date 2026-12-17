@@ -25,6 +25,7 @@
 #include "Z80_interface.h"
 #include "dma.h"
 #include "system.h"
+#include "rtc.h"
 
 #ifndef NDEBUG
 #include <assert.h>
@@ -265,6 +266,8 @@ bool updateTimers(void *data, int cputicks)
    bool ret = false;
 
    ngpc_soundTS += cputicks;
+
+   rtc_advance(cputicks);
 
    /* increment H-INT timer */
    timer_hint += cputicks;
