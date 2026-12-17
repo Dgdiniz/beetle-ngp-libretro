@@ -88,11 +88,30 @@ extern "C" void MDFNNGPC_SetSoundRate(void)
    buf.set_sample_rate(44100, 60);
 }
 
+/* The samples a buffer holds between frames: the ones the frame did not
+ * read, then the tails of the last steps written into it, which reach
+ * blip_buffer_extra_ samples past its end. */
+static long held_samples(const Blip_Buffer *b)
+{
+   return (long)(b->offset_ >> BLIP_BUFFER_ACCURACY) + blip_buffer_extra_;
+}
+
 extern "C" int MDFNNGPCSOUND_StateAction(void *data, int load, int data_only)
 {
    T6W28_ApuState sn_state;
+   Blip_Buffer *outputs[3] = { buf.center(), buf.left(), buf.right() };
+   uint64_t output_offset[3];
+   int32_t output_accum[3];
+   unsigned x;
+   int output_found;
 
    apu.save_state(&sn_state);
+
+   for(x = 0; x < 3; x++)
+   {
+      output_offset[x] = outputs[x]->offset_;
+      output_accum[x]  = outputs[x]->reader_accum_;
+   }
 
    SFORMAT StateRegs[] =
    {
@@ -115,8 +134,25 @@ extern "C" int MDFNNGPCSOUND_StateAction(void *data, int load, int data_only)
       { 0, 0, 0, 0 }
    };
 
+   /* What the sound output holds between frames, so that what follows a
+    * loaded state sounds as what followed the save: the level each
+    * oscillator last put out, and each buffer's position, filter and the
+    * samples it still holds (written in a section of their own below). A
+    * state without this section loads as before, with the buffers
+    * cleared. */
+   SFORMAT OutputRegs[] =
+   {
+      { sn_state.last_amp_left, (uint32_t)(4 * sizeof(int32_t)), MDFNSTATE_RLSB32, "LastAmpLeft" },
+      { sn_state.last_amp_right, (uint32_t)(4 * sizeof(int32_t)), MDFNSTATE_RLSB32, "LastAmpRight" },
+      SFARRAY64N(output_offset, 3, "Offset"),
+      SFARRAY32N(output_accum, 3, "Accum"),
+      { 0, 0, 0, 0 }
+   };
+
    if(!MDFNSS_StateAction(data, load, data_only, StateRegs, "SND", false))
       return 0;
+
+   output_found = MDFNSS_StateAction(data, load, data_only, OutputRegs, "SNDO", false);
 
    if(load)
    {
@@ -125,6 +161,47 @@ extern "C" int MDFNNGPCSOUND_StateAction(void *data, int load, int data_only)
 
       LastDACLeft = CurrentDACLeft;
       LastDACRight = CurrentDACRight;
+
+      if(output_found)
+      {
+         bool fits = true;
+
+         for(x = 0; x < 3; x++)
+         {
+            outputs[x]->offset_       = output_offset[x];
+            outputs[x]->reader_accum_ = output_accum[x];
+            if(held_samples(outputs[x]) > outputs[x]->buffer_size_ + blip_buffer_extra_)
+               fits = false;
+         }
+
+         if(!fits)
+            buf.clear();
+         else
+         {
+            SFORMAT HeldRegs[] =
+            {
+               SFARRAY32N(outputs[0]->buffer_, held_samples(outputs[0]), "Center"),
+               SFARRAY32N(outputs[1]->buffer_, held_samples(outputs[1]), "Left"),
+               SFARRAY32N(outputs[2]->buffer_, held_samples(outputs[2]), "Right"),
+               { 0, 0, 0, 0 }
+            };
+
+            if(!MDFNSS_StateAction(data, load, data_only, HeldRegs, "SNDH", false))
+               buf.clear();
+         }
+      }
+   }
+   else
+   {
+      SFORMAT HeldRegs[] =
+      {
+         SFARRAY32N(outputs[0]->buffer_, held_samples(outputs[0]), "Center"),
+         SFARRAY32N(outputs[1]->buffer_, held_samples(outputs[1]), "Left"),
+         SFARRAY32N(outputs[2]->buffer_, held_samples(outputs[2]), "Right"),
+         { 0, 0, 0, 0 }
+      };
+
+      MDFNSS_StateAction(data, load, data_only, HeldRegs, "SNDH", false);
    }
 
    return 1;
